@@ -95,6 +95,29 @@ export class Plan2D {
   }
   update(snap) { this.snap = snap; }
   setHeat(data) { this.heatData = data; }
+  setLanes(data) { this.lanes = data; }
+  _lanes(g, c) {                                           // lane map: nodes + lanes (one-way lanes with arrows)
+    const L = this.lanes, pos = Object.fromEntries(L.nodes.map(n => [n.id, n]));
+    g.save(); g.lineWidth = 2; g.lineJoin = 'round';
+    for (const e of L.edges) {
+      const pts = e.nodes.map(([x, y]) => [(x + .5) * c, (y + .5) * c]);
+      g.strokeStyle = e.one_way ? 'rgba(61,220,151,.85)' : 'rgba(108,196,255,.55)'; g.setLineDash(e.slow ? [4, 4] : []);
+      g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.stroke();
+      if (e.one_way && pts.length > 1) {
+        const [ax, ay] = pts[pts.length - 2], [bx, by] = pts[pts.length - 1], mx = (ax + bx) / 2, my = (ay + by) / 2, a = Math.atan2(by - ay, bx - ax), r = Math.max(5, c * .45);
+        g.setLineDash([]); g.fillStyle = 'rgba(61,220,151,.95)'; g.beginPath(); g.moveTo(mx + Math.cos(a) * r, my + Math.sin(a) * r);
+        g.lineTo(mx + Math.cos(a + 2.5) * r, my + Math.sin(a + 2.5) * r); g.lineTo(mx + Math.cos(a - 2.5) * r, my + Math.sin(a - 2.5) * r); g.fill();
+      }
+    }
+    g.setLineDash([]);
+    const col = { aisle_end: '#6cc4ff', station: '#f5a524', dock: '#a78bfa', pallets: '#e5484d', charging: '#3ddc97', waypoint: '#ffffff' };
+    for (const n of L.nodes) {
+      const x = (n.x + .5) * c, y = (n.y + .5) * c, r = Math.max(3.5, c * .32);
+      g.fillStyle = col[n.kind] || '#fff'; g.strokeStyle = '#04101f'; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); g.stroke();
+      if (c >= 9) { g.fillStyle = '#e6eefc'; g.font = `600 ${Math.max(8, c * .42)}px Inter,sans-serif`; g.fillText(n.kind === 'aisle_end' ? n.id : n.label, x + r + 2, y - r); }
+    }
+    g.restore();
+  }
   _frame() {
     this.raf = requestAnimationFrame(this._frame);
     if (!this.active || !this.snap || !this.cell) return;
@@ -104,6 +127,7 @@ export class Plan2D {
       const mx = Math.max(1, this.heatData.max);
       for (const [x, y, v] of this.heatData.cells) { const k = Math.log1p(v) / Math.log1p(mx); g.fillStyle = `hsla(${58 - 58 * k},100%,50%,.55)`; g.fillRect(x * c, y * c, c, c); }
     }
+    if (this.lanes) this._lanes(g, c);
     for (const row of S.closed_rows || []) {               // aisle closed for maintenance
       const a = (this.map.aisles || [])[row]; if (!a) continue;
       g.save(); g.fillStyle = 'rgba(245,197,66,.22)'; g.fillRect(a[0] * c, a[1] * c, a[2] * c, a[3] * c);
@@ -122,6 +146,14 @@ export class Plan2D {
     }
     const order = [...S.robots].sort((a, b) => types[a.type].flying - types[b.type].flying);
     for (const r of order) this._robot(r, this.disp[r.id], sel);
+    for (const r of S.robots) if (r.ros && r.ros.connected) {      // the real ROS 2 robot (Gazebo / hardware) next to its twin
+      const d = this.disp[r.id], rx = (r.ros.x + .5) * c, ry = (r.ros.y + .5) * c, R = Math.max(6, c * .5);
+      g.save(); g.strokeStyle = '#a78bfa'; g.fillStyle = '#a78bfa'; g.lineWidth = 2; g.setLineDash([4, 3]);
+      g.beginPath(); g.moveTo((d.x + .5) * c, (d.y + .5) * c); g.lineTo(rx, ry); g.globalAlpha = .5; g.stroke(); g.globalAlpha = 1;
+      g.setLineDash([]); g.beginPath(); g.arc(rx, ry, R, 0, 7); g.stroke();
+      g.beginPath(); g.moveTo(rx, ry); g.lineTo(rx + Math.cos(-r.ros.yaw) * R * 1.4, ry + Math.sin(-r.ros.yaw) * R * 1.4); g.stroke();
+      g.font = `700 ${Math.max(9, c * .45)}px Inter,sans-serif`; g.fillText('ROS 2', rx + R + 3, ry - R); g.restore();
+    }
   }
   _robot(r, d, sel) {
     const g = this.ctx, c = this.cell, t = this.map.types[r.type], cx = (d.x + .5) * c, cy = (d.y + .5) * c, R = Math.max(6, c * .46);

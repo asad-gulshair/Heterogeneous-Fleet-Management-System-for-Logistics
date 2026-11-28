@@ -30,6 +30,10 @@ async function init() {
   D.cat = await api.get('/api/catalog');
   buildTools(); bindTop(); bindCanvas(); bindKeys(); bindPlan(); bindRobotDialog();
   window.addEventListener('resize', resize);
+  // safety net: the Problems panel must always describe the drawing on screen (re-check if it does not)
+  setInterval(() => {
+    if (location.hash.replace('#', '') === 'layout' && D.L && !D.checking && D.repFor !== JSON.stringify(D.L)) checkNow().catch(() => {});
+  }, 1500);
   window.addEventListener('beforeunload', e => { if (D.dirty) { e.preventDefault(); e.returnValue = ''; } });
   await refreshOpen();
   const draft = loadDraft();
@@ -68,7 +72,8 @@ function setLayout(L, did, version, template) {
   $('dzName').value = D.L.name || '';
   D.L.custom_robots = D.L.custom_robots || {};
   D.measure = null; $('dzScaleBox').hidden = true; if (PLAN_TOOLS[D.tool]) D.tool = 'select';
-  buildRobots(); buildPlan(); fit(); render(); props(); check(); refreshVersions();
+  clearTimeout(D.checkTimer); D.rep = null; D.repFor = null;
+  buildRobots(); buildPlan(); fit(); render(); props(); checkNow().catch(() => check()); refreshVersions();
 }
 function snapshot() { return JSON.stringify(D.L); }
 function change(fn) {                                 // every edit goes through here: undo + dirty + re-check
@@ -121,6 +126,7 @@ async function put(u, b) {
   return r.json();
 }
 async function run() {
+  if (D.repFor !== JSON.stringify(D.L)) { clearTimeout(D.checkTimer); try { await checkNow(); } catch (e) { /* use the last report */ } }
   if (D.rep && !D.rep.ok) { toast(`Fix the ${D.rep.errors} error${D.rep.errors > 1 ? 's' : ''} in Problems first.`); return; }
   if (!confirm('Replace the running shift with this layout?')) return;
   if (D.dirty || !D.did || D.template) await save('run');
@@ -145,6 +151,9 @@ function bindTop() {
   $('dzUndo').onclick = undo; $('dzRedo').onclick = redo;
   $('dzFit').onclick = () => { fit(); render(); };
   $('dzSuggest').onclick = suggestTraffic;
+  $('dzAssist').onclick = () => { $('asW').value = D.L.width_m; $('asH').value = D.L.height_m; $('dzAssistDlg').showModal(); };
+  $('asClose').onclick = () => $('dzAssistDlg').close();
+  $('asGo').onclick = assist;
   $('dzSave').onclick = () => save();
   $('dzRun').onclick = run;
 }
@@ -161,6 +170,43 @@ async function suggestTraffic() {
   } catch (e) { /* api shows the error */ }
   b.disabled = false;
 }
+
+// ------------------------------------------------------------------ layout assistant
+const AS_COL = { rack: '#2E9FE8', wall: '#8b9bb8', nogo: '#ff5d6c', packing: '#f5a524', charging: '#3ddc97', pallet_area: '#e5484d', dock: '#a78bfa' };
+function miniPlan(L) {
+  const els = L.elements.map(e => `<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="${AS_COL[e.type] || '#999'}" fill-opacity="${e.type === 'rack' ? .9 : .45}" stroke="${AS_COL[e.type] || '#999'}" stroke-width=".3"/>`).join('');
+  return `<svg viewBox="-1 -1 ${L.width_m + 2} ${L.height_m + 2}"><rect x="0" y="0" width="${L.width_m}" height="${L.height_m}" fill="none" stroke="#24438a" stroke-width=".4"/>${els}</svg>`;
+}
+let asLast = null;
+async function assist() {
+  const b = $('asGo'); b.disabled = true; $('asStatus').textContent = 'Simulating three layouts…'; $('asOut').innerHTML = '';
+  try {
+    const r = asLast = await api.post('/api/designs/assistant', { width_m: +$('asW').value, height_m: +$('asH').value, robots: D.L.robots, orders: D.L.orders });
+    $('asStatus').textContent = `${r.width_m} × ${r.height_m} m · ${r.hours} h simulated each`;
+    $('asOut').innerHTML = r.options.map((o, i) => {
+      const k = o.kpis;
+      return `<div class="as-card"><h4>${o.key} · ${o.name}${o.best ? `<span class="chip done">${o.best}</span>` : ''}</h4>
+        ${miniPlan(o.layout)}<p class="hint" style="margin:0">${o.why}${o.note ? ' ' + o.note : ''}</p>
+        <div class="kv"><b>Pick positions</b><span>${o.positions.toLocaleString()} (${o.racks} racks)</span></div>
+        ${k ? `<div class="kv"><b>Orders per hour</b><span>${k.orders_per_hour}</span></div>
+        <div class="kv"><b>Average cycle</b><span>${Math.round(k.avg_cycle)} s</span></div>
+        <div class="kv"><b>On time</b><span style="color:${k.on_time >= 95 ? 'var(--ok)' : 'var(--warn)'}">${k.on_time}%</span></div>
+        <div class="kv"><b>Time lost to traffic</b><span>${k.traffic_min} min</span></div>`
+        : `<div class="kv"><b>Problem</b><span style="color:var(--bad)">${o.errors.join(' ')}</span></div>`}
+        <button class="btn primary" data-as="${i}" ${o.ok ? '' : 'disabled'}>Open in designer</button></div>`;
+    }).join('') + (r.options.some(o => o.kpis && o.kpis.on_time < 95) ? `<p class="hint" style="grid-column:1/-1">Some options miss the on-time target with the current robots. Open one and use <b>Sizing</b> to find the robot count for it.</p>` : '');
+  } catch (e) { $('asStatus').textContent = e.message; }
+  b.disabled = false;
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-as]'); if (!b || !asLast || !confirmDiscard()) return;
+  const o = asLast.options[+b.dataset.as];
+  $('dzAssistDlg').close();
+  setTimeout(() => {                                   // after the dialog has fully closed
+    setLayout(o.layout, null, null, false); markDirty(true);
+    toast(`Option ${o.key} opened. Save it to keep it, or Run shift.`, true);
+  }, 0);
+});
 
 // ------------------------------------------------------------------ left panel
 function buildTools() {
@@ -736,19 +782,25 @@ function props() {
 // ------------------------------------------------------------------ problems (server check, debounced)
 function check() {
   clearTimeout(D.checkTimer);
-  D.checkTimer = setTimeout(async () => {
-    const seq = (D.checkSeq = (D.checkSeq || 0) + 1);
-    try {
-      const r = await fetch('/api/designs/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(D.L) });
-      const rep = await r.json(); if (seq !== D.checkSeq) return;
-      D.rep = rep; renderProblems(); render();
-    } catch (e) { $('dzProblems').innerHTML = '<div class="hint">Could not check the layout (server offline?)</div>'; }
-  }, 250);
+  D.checkTimer = setTimeout(() => { checkNow().catch(() => { $('dzProblems').innerHTML = '<div class="hint">Could not check the layout (server offline?)</div>'; }); }, 250);
+}
+async function checkNow() {                            // returns the report for exactly the drawing on screen
+  const seq = (D.checkSeq = (D.checkSeq || 0) + 1), body = JSON.stringify(D.L);
+  D.checking = true;
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 8000);   // never wait forever: the safety net retries
+  let rep;
+  try {
+    const r = await fetch('/api/designs/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: ctl.signal });
+    rep = await r.json();
+  } finally { clearTimeout(timer); D.checking = false; }
+  if (seq !== D.checkSeq || !rep.problems) return D.rep;
+  D.rep = rep; D.repFor = body; renderProblems(); render();
+  return rep;
 }
 function renderProblems() {
   const rep = D.rep, P = rep.problems.slice().sort((a, b) => ['error', 'warning', 'info'].indexOf(a.level) - ['error', 'warning', 'info'].indexOf(b.level));
   $('dzSummary').innerHTML = `<span class="dz-sum">${rep.errors ? `<span class="e">${rep.errors} error${rep.errors > 1 ? 's' : ''}</span>` : '<span class="k">Ready to run</span>'}${rep.warnings ? ` · <span class="w">${rep.warnings} warning${rep.warnings > 1 ? 's' : ''}</span>` : ''}</span>`;
-  $('dzRun').disabled = !rep.ok;
+  $('dzRun').classList.toggle('dim', !rep.ok);              // not disabled: Run re-checks first and explains what to fix
   $('dzRun').title = rep.ok ? 'Save, turn the layout into the simulation map and start a shift' : 'Fix the errors in Problems first';
   $('dzProblems').innerHTML = P.length ? P.map((p, i) => `<div class="dz-prob ${p.level}" data-i="${i}"><span class="ic">${p.level === 'error' ? '!' : p.level === 'warning' ? '!' : 'i'}</span>
       <div>${esc(p.msg)}${p.fix ? `<small>${esc(p.fix)}</small>` : ''}</div></div>`).join('')

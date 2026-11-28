@@ -54,7 +54,8 @@ ROLES = {
     "move_pallet": {"label": "Pallet mover",        "model": "pallet_stacker", "does": "Moves pallets from the pallet area to a dock"},
     "scan":        {"label": "Inventory scanner (flying)", "model": "drone",   "does": "Flies over racks and counts stock"},
 }
-ADAPTERS = {"vda5050": "VDA 5050 / MQTT", "rest": "REST API", "tcp_json": "TCP / JSON", "mavlink": "MAVLink-style"}
+ADAPTERS = {"vda5050": "VDA 5050 / MQTT", "rest": "REST API", "tcp_json": "TCP / JSON", "mavlink": "MAVLink-style",
+            "ros2_nav2": "ROS 2 / Nav2"}
 LIMITS = {"width_m": (0.2, 3.0), "length_m": (0.2, 4.0), "speed_mps": (0.1, 3.0), "battery_kwh": (0.05, 30.0), "cost_eur": (0, 2_000_000)}
 CUSTOM_KEY = re.compile(r"^c_[a-z0-9_]{1,30}$")
 CATALOG_EXTRA = {

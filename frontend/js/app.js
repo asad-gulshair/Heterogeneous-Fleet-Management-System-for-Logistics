@@ -23,7 +23,7 @@ export const api = {
     return r.json();
   },
 };
-const PAGES = ['layout', 'ops', 'overview', 'missions', 'replay', 'analytics', 'compare', 'whatif', 'integration'];
+const PAGES = ['layout', 'ops', 'overview', 'missions', 'replay', 'analytics', 'compare', 'whatif', 'sizing', 'integration'];
 export const S = { MAP: null, SNAP: null, sel: null, tab: 'robots', view: '3d', twin: null, plan: null, page: 'ops', listeners: [] };
 export const fmtT = t => { t = Math.floor(t); return [t / 3600, t % 3600 / 60, t % 60].map(v => String(Math.floor(v)).padStart(2, '0')).join(':'); };
 export const fmtDur = x => { x = Math.round(x || 0); return x < 60 ? x + 's' : x < 3600 ? Math.floor(x / 60) + 'm ' + String(x % 60).padStart(2, '0') + 's' : (x / 3600).toFixed(1) + 'h'; };
@@ -192,6 +192,12 @@ async function refreshHeat() {
 function bindHeader() {
   // left menu -> pages (each page has its own URL, e.g. #analytics, so it can be bookmarked or shared)
   $('nav').addEventListener('click', e => { const b = e.target.closest('button[data-p]'); if (b) { if (location.hash === '#' + b.dataset.p) route(); else location.hash = b.dataset.p; } });
+  $('laneBtn').onclick = async () => {
+    S.lanes = !S.lanes; $('laneBtn').classList.toggle('on', S.lanes);
+    if (S.lanes) { try { S.plan && S.plan.setLanes(await api.get('/api/lanemap')); } catch (e) { /* offline */ } if (S.view !== '2d') document.querySelector('#viewSeg [data-v="2d"]').click(); }
+    else if (S.plan) S.plan.setLanes(null);
+  };
+  S.listeners.push(w => { if (w === 'map' && S.lanes && S.plan) api.get('/api/lanemap').then(l => S.plan.setLanes(l)).catch(() => {}); });
   $('heatBtn').onclick = () => {
     S.heat = !S.heat; $('heatBtn').classList.toggle('on', S.heat); $('heatLegend').style.display = S.heat ? 'flex' : 'none';
     clearInterval(S.heatTimer);
@@ -285,7 +291,10 @@ function panelInner(P) {
       const t = S.MAP.types[r.type];
       info.innerHTML = `<h3><span class="ic" style="background:${t.color}">${glyph(r.model || r.type)}</span>${nice(r.id)}</h3>
       <div class="kv"><b>Type</b><span>${t.label}</span></div><div class="kv"><b>Vendor</b><span>${t.vendor}</span></div>
-      <div class="kv"><b>Interface</b><span class="mono">${t.interface}</span></div><div class="kv"><b>State</b><span class="chip ${r.state}">${r.state.replace('_', ' ')}</span></div>
+      <div class="kv"><b>Interface</b><span class="mono">${r.interface || t.interface}</span></div><div class="kv"><b>State</b><span class="chip ${r.state}">${r.state.replace('_', ' ')}</span></div>
+      ${r.ros ? `<div class="kv"><b>ROS 2 bridge</b><span style="color:${r.ros.connected ? 'var(--ok)' : 'var(--warn)'}">${r.ros.connected ? 'connected' : 'not connected - twin runs alone'}</span></div>
+        ${r.ros.connected ? `<div class="kv"><b>Nav2 goal</b><span>#${r.ros.nav.seq ?? '—'} · ${r.ros.nav.status || 'idle'}${r.ros.nav.remaining_m != null ? ' · ' + r.ros.nav.remaining_m + ' m left' : ''}</span></div>
+        <div class="kv"><b>Real robot at</b><span class="mono">${r.ros.x.toFixed(1)}, ${r.ros.y.toFixed(1)}${r.ros.holding ? ' · twin waits for it' : ''}</span></div>` : ''}` : ''}
       <div class="kv"><b>Order</b><span>${r.task ? '#' + r.task : '—'}</span></div><div class="kv"><b>Action</b><span>${r.action || '—'}</span></div>
       <div class="kv"><b>Carrying</b><span>${r.load || '—'}</span></div>
       <div class="kv"><b>Position</b><span class="mono">${Math.round(r.x)}, ${Math.round(r.y)}</span></div>

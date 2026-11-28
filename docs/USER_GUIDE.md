@@ -4,7 +4,10 @@ You can draw your warehouse, check it, and run a simulated shift on it without e
 
 ## Start
 
-* **Windows:** double-click `run.bat`, then open http://localhost:8000.
+* **Windows, install once:** double-click `install.bat`. It installs what TusCore needs and puts a **TusCore Fleet
+  Console** icon on the desktop and in the Start menu. Double-click the icon: the browser opens the console.
+  Close the black server window, or use **Stop TusCore** in the Start menu, to stop it.
+* **Windows, without installing:** double-click `run.bat`, then open http://localhost:8000.
 * **Docker:** run `docker compose up`, then open http://localhost:8000.
 
 Click **Layout** at the top of the left menu.
@@ -220,7 +223,73 @@ alarms and KPIs. Open **History** and click a shift:
 * **Events**, **Alarms** and **Orders** on the right follow the timeline. Click a line to jump to that moment.
 * A shift that is still running is marked with a green dot and can be replayed up to the current moment.
 
-## 13. Limits in this version
+## 13. How many robots do I need? (Sizing page)
+
+Open **Sizing** on the left. TusCore finds the cheapest fleet that carries your volume on the layout that is
+running, and tells you what it costs and when it pays back.
+
+1. Choose the **target** (orders on time, 95 % by default) and the volume to size for (**Busy day +15 %** by default;
+   size for your peak, not your average day).
+2. Click **Find robot count**. It takes about a minute. TusCore simulates today's fleet, adds a robot to the busiest
+   type until the target is met, then removes robots while the target still holds. Every fleet sees the same orders and
+   faults.
+3. Read the result:
+   * **Recommended fleet:** how many of each robot type.
+   * **Investment:** robots plus installation.
+   * **Payback:** in months.
+   * **5-year result.**
+   * **What it means:** the plain-language findings, for example "1 fewer TL-65 than today".
+   * **Every fleet simulated:** a chart of investment against orders on time.
+   * **Fleets compared:** a table where every fleet shows its change against today in small print.
+4. Change any **cost and payback figure** on the right: robot prices, labour cost, shifts per year, maintenance,
+   software, energy, and the minutes a person needs for each job. The results update at once, with no new
+   simulation.
+5. **Run live shift with this fleet** starts the live twin with the recommended fleet. A restart keeps that fleet.
+
+How the figures are worked out, and what is left out, is in `docs/ASSUMPTIONS.md`.
+
+## 14. Layout assistant
+
+In **Layout**, click **Layout assistant**, type the floor width and depth, and click **Suggest layouts**. You get three
+options, each one checked and simulated for one hour with the robots and orders of your current layout:
+
+| Option | Idea | Best when |
+|---|---|---|
+| **A · Storage first** | Long parallel rack rows over most of the floor | You need the most pick positions |
+| **B · Cross-aisle** | The same rows split by a 4 m cross-aisle | Robots meet in long aisles; you want shorter trips |
+| **C · Short travel (U-flow)** | Fewer, shorter rows close to packing; packing and docks on one wall | Speed matters more than storage |
+
+Each card shows pick positions, orders per hour, average cycle time, orders on time and time lost to traffic.
+
+**Open in designer** loads the option so you can trace it over your floor plan, adjust it, save it and run it. Then
+use **Sizing** to find the robot count for it. All aisles are 2 m, so the TL-65 fits everywhere.
+
+## 15. Lane map
+
+Click **Lanes** above the live twin (it switches to the 2D plan). TusCore builds a map of named nodes and the lanes
+between them from your layout:
+* **Nodes:** both ends of every aisle, each packing station, dock, pallet area and charging area, and every waypoint
+  you drew.
+* **One-way lanes:** green with an arrow. They follow your drawn one-way rules.
+* **Two-way lanes:** blue.
+* **Slow lanes:** dashed.
+
+The same map is available for other systems at `GET /api/lanemap`. With `?format=lif` it comes in the shape of VDA's
+Layout Interchange Format, so a vendor's master control can import it. Robots still plan their exact route on the 1 m
+grid, which is finer and is what the traffic reservation uses.
+
+## 16. A real ROS 2 robot (Gazebo / Nav2)
+
+One TusCore robot can be driven by a real ROS 2 robot: a TurtleBot3 in Gazebo with Nav2, or real hardware with Nav2.
+Run `docker compose --profile ros2 up --build`; the details are in `docs/ROS2.md`. When the bridge connects:
+* the robot's card shows **ROS 2 bridge: connected**, the Nav2 goal and where the real robot is;
+* the 2D plan and the 3D view show the real robot as a **violet ring** next to its twin;
+* the twin waits at the end of each leg until the real robot has arrived.
+
+## 17. Limits in this version
 
 * Shapes are rectangles on a 1 m grid, rotated in 90° steps. One-way lanes and zones follow the same grid.
-* All results come from the simulated twin, not from real robots.
+* All results come from the simulated twin, not from real robots. Only the robot you link through ROS 2 is driven
+  by a real (or Gazebo) robot.
+* Fleet sizing searches around the current fleet (see `docs/ASSUMPTIONS.md`). Start from a sensible fleet for the
+  best result.

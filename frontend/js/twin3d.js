@@ -421,6 +421,23 @@ export class Twin3D {
       }
     }
     for (const [id, rec] of this.robots) if (!seen.has(id)) { this._disposeRobot(rec); this.robots.delete(id); }
+    // real ROS 2 robots (Gazebo / hardware): a violet ring with a heading marker where Nav2 says the robot is
+    this.rosGhosts = this.rosGhosts || new Map();
+    const live = new Set();
+    for (const r of snap.robots) if (r.ros && r.ros.connected) {
+      live.add(r.id);
+      let gh = this.rosGhosts.get(r.id);
+      if (!gh) {
+        gh = new THREE.Group();
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.05, 8, 32), new THREE.MeshBasicMaterial({ color: 0xa78bfa }));
+        ring.rotation.x = Math.PI / 2; gh.add(ring);
+        const nose = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.3, 12), new THREE.MeshBasicMaterial({ color: 0xa78bfa }));
+        nose.rotation.z = -Math.PI / 2; nose.position.x = 0.55; gh.add(nose);
+        this.scene.add(gh); this.rosGhosts.set(r.id, gh);
+      }
+      gh.position.set(r.ros.x + 0.5, 0.08, r.ros.y + 0.5); gh.rotation.y = r.ros.yaw;
+    }
+    for (const [id, gh] of this.rosGhosts) if (!live.has(id)) { this.scene.remove(gh); this.rosGhosts.delete(id); }
     this.scale = snap.scale || 1;
     this._syncPallets(snap);
     this._setClosed(snap.closed_rows || []);

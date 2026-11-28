@@ -6,3 +6,4 @@ node_modules/
 
 # designer data (saved layouts, compiled maps)
 data/
+dist/

@@ -31,9 +31,9 @@ PUBLIC = {"/api/auth/login", "/api/auth/me", "/api/system", "/openapi.json"}
 OPERATOR_WRITES = [re.compile(p) for p in (
     r"^/api/orders$", r"^/api/robots/[^/]+/(goto|charge|repair)$", r"^/api/fleet/pause$", r"^/api/aisles/\d+$",
     r"^/api/alarms(/.*)?$", r"^/api/missions(/.*)?$", r"^/api/sim/(speed|auto-orders)$", r"^/api/auth/(logout|password)$",
-    r"^/api/designs/(check|suggest-traffic)$", r"^/api/wms/orders(/.*)?$")]
+    r"^/api/designs/(check|suggest-traffic|assistant)$", r"^/api/sizing/economics$", r"^/api/wms/orders(/.*)?$")]
 ADMIN_READS = [re.compile(p) for p in (r"^/api/users", r"^/api/audit", r"^/api/wms/key")]
-WMS_PATHS = re.compile(r"^/api/wms/(orders(/.*)?|events)$")
+WMS_PATHS = re.compile(r"^/api/(wms/(orders(/.*)?|events)|ros2/(bridge|world\.sdf|map\.pgm|map\.yaml|spawn/[\w-]+))$")
 
 
 def hash_pw(pw: str, salt: str | None = None) -> str:

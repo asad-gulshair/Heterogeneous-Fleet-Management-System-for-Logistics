@@ -192,3 +192,69 @@ Plan and research: `docs/TASK2_PLAN.md`.
 - Tests: 44 (11 new, `tests/test_step2.py`).
 
 Next (Step 3): robot count vs cost and payback, ROS 2 / Gazebo / Nav2 adapter, installer, documentation, video, report.
+
+## Task 2 - Step 3: robot count and payback, ROS 2 adapter, installer, documentation
+
+**Fleet sizing** (`sizing.py`, **Sizing** page)
+- *How many robots do I need?* is answered by marginal analysis with the simulator.
+  1. Start from the current fleet.
+  2. Add a robot to the busiest type until the target is met.
+  3. Try every fleet with one robot less while the target holds, and keep the cheapest.
+- Same seeds for every candidate fleet: the same orders and the same faults.
+- A fleet must meet all of these:
+  - on time ≥ target;
+  - served ≥ 98 % (a new `served_pct` KPI ignores orders placed in the last SLA window, which no fleet can
+    finish in time);
+  - 0 collisions;
+  - 0 permanent deadlocks.
+- The economics scale the simulated shift (4 h by default, for speed) to 8 h real shifts.
+- The cost and payback model is a pure function, so the customer can change prices and labour figures without
+  running the simulation again.
+- First version, rejected: it started from one robot of each type. That took 4.5 min and gave misleading
+  utilisation figures in overloaded fleets. Starting from the current fleet takes 30–50 s.
+- Demo warehouse at a busy day (4 h × 3 seeds): 8 fleets simulated.
+  - Recommended: 6 Tote AMR, 2 TL-65, 2 stackers and 1 drone, which is one TL-65 fewer than today.
+  - On time: 99.9 %. Investment: €624k. Payback: 8.3 months (they do the work of about 9.6 people per shift).
+  - One more tote AMR cuts the average wait from 129 s to 28 s.
+
+**ROS 2 / Nav2 adapter** (`adapters/ros2.py`, `ros2/`)
+- `Ros2Nav2Adapter` turns the corner points of a route into `NavigateThroughPoses` goals in the map frame.
+- `tuscore_bridge` (rclpy) sends the goals to Nav2 and reports the real pose and goal status back over HTTP.
+- The twin waits at the end of each leg until Nav2 succeeds. If Nav2 aborts or cancels, the event is logged and
+  the twin carries on.
+- A robot can be linked while the shift runs: the bridge's first call links it.
+- The Gazebo world (merged boxes) and the Nav2 map (PGM at 5 cm) are generated from the layout.
+- Docker: ROS 2 Humble with Gazebo, Nav2 and TurtleBot3 (`docker compose --profile ros2 up --build`).
+- Tested with real ROS 2 Humble against `fake_nav2.py`, which serves the same action as Nav2:
+  - goals, feedback, cancel when a goal is replaced, initial pose, TF pose;
+  - the twin holding while the robot drives;
+  - `start.sh` end to end in FAKE mode.
+- The Gazebo container itself was not run here, because the Docker registry is not reachable from the build
+  environment.
+
+**Lane map** (`lanemap.py`)
+- Nodes: aisle ends, stations, docks, pallet areas, charging areas and waypoints.
+- Lanes are planned between nearby nodes. A lane is one-way when driving it backwards would break a drawn rule.
+- Shown by the **Lanes** button on the 2D twin.
+- Exported in VDA LIF shape at `GET /api/lanemap?format=lif`.
+
+**Layout assistant** (`assistant.py`)
+- Three options for a floor size: storage first, cross-aisle, and short-travel U-flow.
+- Every option is checked and simulated for one hour.
+- **Open in designer** loads it for editing.
+
+**Unusual layouts**
+- New tests cover a 70 m single corridor, rooms joined by doors, vertical racks between no-go zones, a 16 × 12 m
+  site and a 150 × 100 m site with few robots. Each runs in both modes.
+- They found a real livelock: two scissor lifts in a 2 m aisle kept handing the same preempted order back and
+  forth.
+  - Fix: a preempted order now waits 20 s (up to 80 s if it is preempted again) before it can be dispatched again.
+  - The Task 1 result is unchanged.
+
+**Installation and documentation**
+- `install.bat` sets up the Python environment and adds the desktop and Start-menu shortcuts.
+- `start.bat` and `stop.bat` start and stop the server. `uninstall.bat` removes the shortcuts.
+- `scripts/make_release.py` builds `dist/TusCore-2.0-windows.zip`.
+- New: `docs/ASSUMPTIONS.md` (every choice and default) and `docs/ROS2.md`.
+- Updated: the user guide (sections 13–17) and the API docs (sections 6–9).
+- 62 tests pass.

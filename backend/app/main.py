@@ -28,11 +28,15 @@ from .store import Store
 from .wms import MockWms, WmsError, WmsGateway
 from .allocator import ALLOCATORS
 from .experiments import JobManager
+from .sizing import DEFAULT_ECON, SizingManager, economics as sizing_economics, notes as sizing_notes
 from .mqtt_bridge import MqttBridge
 from .orders import KINDS
 from .sim import Simulation
+from .adapters import LINK as ROS_LINK
+from . import ros2_world
+from fastapi.responses import Response
 
-VERSION = "2.0-dev"
+VERSION = "2.0"
 
 # Windows can map .js to text/plain in its registry; browsers then refuse to run ES modules.
 # Register the correct types explicitly so the console works on every machine.
@@ -46,6 +50,7 @@ TICK = 0.1  # real seconds between simulation updates (10 Hz)
 
 mqtt = MqttBridge()
 jobs = JobManager(ROOT / "results")
+SIZING = SizingManager(designs.DATA / "results", jobs._executor)   # per installation (data/ folder)
 STORE = Store(designs.DATA / "tuscore.db")
 AUTH = auth_mod.Auth(STORE)
 ALARMS = AlarmManager(STORE)
@@ -190,6 +195,38 @@ class ToggleIn(BaseModel):
     enabled: bool
 
 
+class AssistantIn(BaseModel):
+    width_m: int = Field(60, ge=30, le=150)
+    height_m: int = Field(40, ge=24, le=100)
+    robots: Dict[str, int] = Field(default_factory=dict, description="robot counts to simulate with")
+    orders: Dict[str, float] = Field(default_factory=dict, description="orders per hour per kind")
+
+
+class SizingIn(BaseModel):
+    target_on_time: float = Field(95, ge=50, le=100, description="% of orders finished within the SLA")
+    load_factor: float = Field(1.15, ge=0.5, le=2.0, description="order volume to size for (1.15 = busy day)")
+    shift_hours: float = Field(4, ge=1, le=12)
+    runs: int = Field(3, ge=1, le=8, description="shifts (seeds) per candidate fleet")
+    econ: Dict[str, Any] = Field(default_factory=dict, description="economics inputs, see GET /api/sizing/defaults")
+
+
+class EconIn(BaseModel):
+    econ: Dict[str, Any] = Field(default_factory=dict)
+
+
+class FleetIn(BaseModel):
+    robot_counts: Dict[str, int] = Field(..., description="e.g. {\"tote_amr\": 7}; types left out keep their count")
+
+
+class BridgeIn(BaseModel):
+    robot: str = Field(..., description="TusCore robot id, e.g. tote_amr_1")
+    x: float = Field(..., description="map frame, metres")
+    y: float
+    yaw: float = 0.0
+    nav: Dict[str, Any] = Field(default_factory=dict, description='{"seq": 3, "status": "active|succeeded|aborted|canceled", "remaining_m": 4.2}')
+    source: str = "nav2"
+
+
 class ResetIn(BaseModel):
     seed: Optional[int] = None
     allocator: Optional[Literal["greedy", "hungarian"]] = None
@@ -256,10 +293,19 @@ def _layout_path(name: Optional[str]) -> Path:
     return p
 
 
-def _new_sim(path: Path, mode: str, seed: Optional[int] = None, allocator: Optional[str] = None) -> Simulation:
+_KEEP = object()
+
+
+def _new_sim(path: Path, mode: str, seed: Optional[int] = None, allocator: Optional[str] = None,
+             overrides=_KEEP) -> Simulation:
+    """Replace the live twin. A restart on the same layout keeps the fleet chosen on the Fleet sizing page."""
     global sim
     scale, auto = sim.time_scale, sim.auto_orders
-    new = Simulation(str(path), seed=seed, allocator=allocator or sim.allocator.name, mode=mode)
+    if overrides is _KEEP:
+        same = Path(path).resolve() == Path(sim.config_path).resolve()
+        overrides = getattr(sim, "fleet_overrides", None) if same else None
+    new = Simulation(str(path), seed=seed, allocator=allocator or sim.allocator.name, mode=mode, overrides=overrides)
+    new.fleet_overrides = overrides
     new.time_scale, new.auto_orders = scale, auto
     sim = _wire(new)
     return sim
@@ -291,7 +337,7 @@ async def guard(request: Request, call_next):
     request.state.user = user or auth_mod.LOCAL
     resp = await call_next(request)
     if (request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/") and resp.status_code < 400
-            and not request.url.path.startswith(("/api/auth/", "/api/wms/orders", "/api/designs/check", "/api/designs/suggest"))):
+            and not request.url.path.startswith(("/api/auth/", "/api/wms/orders", "/api/designs/check", "/api/designs/suggest", "/api/designs/assistant", "/api/ros2/bridge"))):
         STORE.audit(request.state.user["username"], f"{request.method} {request.url.path}")
     return resp
 
@@ -511,6 +557,16 @@ async def suggest_traffic(body: LayoutDoc):
     return layout_mod.suggest_traffic(body.model_dump())
 
 
+@app.post("/api/designs/assistant", tags=["designer"], summary="Layout assistant: three layout options for a floor size")
+async def layout_assistant(body: AssistantIn):
+    """Three layouts (storage first, cross-aisle, short travel) for the floor, each checked and simulated
+    for one hour with the given robots and orders. Open any of them in the designer to edit."""
+    from .assistant import suggest
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, lambda: suggest(body.width_m, body.height_m, body.robots, body.orders,
+                                                            executor=jobs._executor()))
+
+
 @app.post("/api/designs/{did}/apply", tags=["designer"], summary="Run a shift on a saved layout")
 async def apply_design(did: str, body: ApplyIn):
     """Compiles the layout to the simulation map and loads it into the live twin (the running shift is replaced)."""
@@ -522,7 +578,7 @@ async def apply_design(did: str, body: ApplyIn):
     if not rep["ok"]:
         raise HTTPException(422, {"msg": "Fix the errors before running.", "problems": rep["problems"]})
     path = designs.write_compiled(did, d["version"], cfg)
-    _new_sim(path, sim.mode)
+    _new_sim(path, sim.mode, overrides=None)
     return {"layout": "design:" + path.stem, "site": sim.cfg.get("name"), "warnings": rep["warnings"]}
 
 
@@ -630,7 +686,7 @@ async def set_mode(body: ModeIn):
 @app.post("/api/sim/layout", tags=["simulation"], summary="Load another layout")
 async def set_layout(body: LayoutIn):
     """Load another warehouse layout into the live twin."""
-    _new_sim(_layout_path(body.name), sim.mode)
+    _new_sim(_layout_path(body.name), sim.mode, overrides=None)
     return {"layout": Path(sim.config_path).name, "site": sim.cfg.get("name")}
 
 
@@ -880,6 +936,134 @@ async def delete_shift(sid: int):
         raise HTTPException(409, "this shift is running")
     STORE.delete_shift(sid)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- fleet sizing (robot count, cost, payback)
+@app.get("/api/sizing/defaults", tags=["sizing"], summary="Default economics inputs")
+async def sizing_defaults():
+    from .sizing import site_info
+    return {**DEFAULT_ECON, "unit_cost": {k: t["cost_eur"] for k, t in site_info(sim.config_path)["types"].items()}}
+
+
+@app.post("/api/sizing", tags=["sizing"], status_code=202, summary="Find the robot count for this site (starts a job)")
+async def start_sizing(body: SizingIn):
+    """Simulates candidate fleets on the live layout until it finds the cheapest one that meets the service
+    target at the chosen volume, then prices it. Poll GET /api/sizing/{job}."""
+    return {"job": SIZING.start(str(Path(sim.config_path)), body.target_on_time, body.load_factor,
+                                body.shift_hours, body.runs, body.econ)}
+
+
+@app.get("/api/sizing/latest", tags=["sizing"], summary="Latest fleet sizing result")
+async def sizing_latest():
+    return SIZING.latest()
+
+
+@app.post("/api/sizing/economics", tags=["sizing"], summary="Re-price the latest result with other figures")
+async def sizing_reprice(body: EconIn):
+    """Cost, saving and payback again with other prices or labour figures - no new simulation."""
+    r = SIZING.latest()
+    if r is None:
+        raise HTTPException(404, "run a fleet sizing first")
+    r["econ_in"] = body.econ
+    r["economics"] = sizing_economics(r, body.econ, r.get("catalog_cost"))
+    r["notes"] = sizing_notes(r)
+    (SIZING.dir / "sizing_latest.json").write_text(__import__("json").dumps(r, indent=1))
+    return r
+
+
+@app.get("/api/sizing/{job_id}", tags=["sizing"], summary="Fleet sizing progress")
+async def sizing_job(job_id: str):
+    j = SIZING.get(job_id)
+    if j is None:
+        raise HTTPException(404, "unknown job")
+    return j
+
+
+@app.post("/api/sim/fleet", tags=["simulation"], summary="Restart the live shift with another fleet")
+async def set_fleet(body: FleetIn):
+    """Run the live twin with these robot counts (e.g. the recommended fleet). Other types keep their count."""
+    bad = [k for k in body.robot_counts if k not in sim.cfg["robot_types"]]
+    if bad:
+        raise HTTPException(422, f"unknown robot type: {', '.join(bad)}")
+    if any(not 0 <= v <= 60 for v in body.robot_counts.values()):
+        raise HTTPException(422, "robot count must be 0-60")
+    base = dict((getattr(sim, "fleet_overrides", None) or {}).get("robot_counts") or {})
+    base.update(body.robot_counts)
+    _new_sim(Path(sim.config_path), sim.mode, overrides={"robot_counts": base})
+    return {"robots": len(sim.robots), "counts": {k: t["count"] for k, t in sim.cfg["robot_types"].items()}}
+
+
+# ---------------------------------------------------------------- lane map
+_LANES: dict = {}
+
+
+@app.get("/api/lanemap", tags=["fleet"], summary="Waypoint and lane map of the current layout (or VDA LIF)")
+async def lanemap(format: Literal["tuscore", "lif"] = "tuscore"):
+    """Nodes (aisle ends, stations, chargers, docks, drawn waypoints) and the lanes between them, generated
+    from the layout; one-way where a drawn traffic rule says so. `format=lif` returns the VDA LIF shape."""
+    from . import lanemap as lm_mod
+    key = id(sim.grid)
+    if key not in _LANES:
+        _LANES.clear()
+        _LANES[key] = lm_mod.build(sim.grid)
+    lm = _LANES[key]
+    if format == "lif":
+        return lm_mod.to_lif(lm, sim.grid, sim.cfg["robot_types"], sim.cfg.get("name") or "TusCore site")
+    return lm
+
+
+# ---------------------------------------------------------------- ROS 2 / Nav2 bridge
+def _robot_or_404(rid: str):
+    r = sim.robots.get(rid)
+    if r is None:
+        raise HTTPException(404, f"unknown robot {rid}; robots: {', '.join(sim.robots)}")
+    return r
+
+
+@app.post("/api/ros2/bridge", tags=["ros2"], summary="tuscore_bridge: report the real robot, get the next Nav2 goal")
+async def ros2_bridge(body: BridgeIn):
+    """Called by the ROS 2 bridge node about 4 times a second (WMS API key). The first call links the robot:
+    from then on TusCore sends its paths as Nav2 NavigateThroughPoses goals and the twin waits for the real robot."""
+    r = _robot_or_404(body.robot)
+    if r.flying:
+        raise HTTPException(422, "the drone cannot be driven through Nav2")
+    goal = ROS_LINK.report(body.robot, body.model_dump())
+    sim.ros_attach(body.robot, ROS_LINK)
+    goal = goal or ROS_LINK.report(body.robot, body.model_dump())
+    return {"goal": goal, "robot": body.robot, "twin": {"state": r.state, "action": r.action, "task": r.task_id}}
+
+
+@app.get("/api/ros2/status", tags=["ros2"], summary="Robots driven through ROS 2")
+async def ros2_status():
+    return {"robots": [dict(sim._robot_dict(sim.robots[rid]).get("ros") or {}, robot=rid) for rid in sim.robot_adapters],
+            "log": [{"t": round(t, 1), "robot": rid, "seq": q, "status": st} for t, rid, q, st in ROS_LINK.log[-30:]]}
+
+
+@app.post("/api/ros2/detach/{rid}", tags=["ros2"], summary="Stop driving a robot through ROS 2")
+async def ros2_detach(rid: str):
+    _robot_or_404(rid)
+    ROS_LINK.forget(rid)
+    return {"ok": sim.ros_detach(rid)}
+
+
+@app.get("/api/ros2/world.sdf", tags=["ros2"], response_class=PlainTextResponse, summary="Gazebo world of the current layout")
+async def ros2_world_sdf():
+    return PlainTextResponse(ros2_world.world_sdf(sim.grid), media_type="application/xml")
+
+
+@app.get("/api/ros2/map.pgm", tags=["ros2"], summary="Nav2 occupancy map (PGM) of the current layout")
+async def ros2_map_pgm():
+    return Response(ros2_world.map_pgm(sim.grid), media_type="image/x-portable-graymap")
+
+
+@app.get("/api/ros2/map.yaml", tags=["ros2"], response_class=PlainTextResponse, summary="Nav2 map metadata")
+async def ros2_map_yaml():
+    return ros2_world.map_yaml()
+
+
+@app.get("/api/ros2/spawn/{rid}", tags=["ros2"], summary="Where to spawn the Gazebo robot (the twin robot's pose)")
+async def ros2_spawn(rid: str):
+    return ros2_world.spawn(sim.grid, _robot_or_404(rid))
 
 
 # ---------------------------------------------------------------- experiments

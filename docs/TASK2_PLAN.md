@@ -4,6 +4,16 @@ Goal from the brief: *a person who has never seen the code opens the application
 runs a shift on it, and gets a recommendation for how many robots of each type they need - without editing code or
 configuration files.*
 
+**Status (v2.0): all three steps are done.**
+
+| Step | What | Where to read more |
+|---|---|---|
+| 1 | Layout designer | `USER_GUIDE.md` sections 1–7 |
+| 2 | Traffic rules, missions, WMS API, database and replay, login and alarms | `USER_GUIDE.md` sections 8–12, `API.md` |
+| 3 | Fleet sizing and payback, ROS 2 / Nav2 adapter, layout assistant, lane map, installer and documentation | `USER_GUIDE.md` sections 13–16, `ROS2.md`, `ASSUMPTIONS.md`, `TASK2_REPORT.pdf` |
+
+The build log is in `STEPS.md`.
+
 ## 1. How professional systems do it (what we copy)
 
 | System | What it does | What we take |

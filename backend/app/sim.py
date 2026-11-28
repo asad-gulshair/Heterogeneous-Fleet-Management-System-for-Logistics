@@ -13,7 +13,7 @@ import math
 import random
 from collections import deque
 import yaml
-from .adapters import Bus, build_adapters
+from .adapters import Bus, Ros2Nav2Adapter, build_adapters
 from .allocator import ALLOCATORS
 from .events import EventLog
 from .grid import Grid
@@ -24,6 +24,7 @@ from .tasks import Task
 from .traffic import TrafficManager, find_cycles
 
 SUBSTEP = 0.5   # max simulated seconds per physics step (keeps fast-forward accurate)
+PREEMPT_BACKOFF_S = 20.0   # a deadlock-preempted order waits 20 s (x times preempted, max 80 s) before redispatch
 STATIONARY = ("idle", "working", "waiting", "charging", "fault")
 MODES = ("tuscore", "separate")
 # what a robot carries after finishing an action (drives the 3D view and the report)
@@ -105,6 +106,7 @@ class Simulation:
         self.bus = Bus()
         self.bus.publisher = self.publisher
         self.adapters = build_adapters(self.cfg, self.bus)
+        self.robot_adapters: dict = {}                      # per-robot override, e.g. one robot driven through ROS 2
         self.factory = OrderFactory(self.grid, self.cfg, self.rng)
         self.arrivals = ArrivalProcess(self.cfg, self.rng)
         self.stats = {"created": 0, "completed": 0, "started": 0, "wait_sum": 0.0, "cycle_sum": 0.0,
@@ -112,6 +114,7 @@ class Simulation:
                       "collisions": 0, "deadlocks": 0, "permanent": 0, "faults": 0, "reassigned": 0,
                       "evasions": 0, "traffic_delay": 0.0, "preempted": 0,
                       "completed_in_shift": 0, "operator": 0, "on_time": 0, "commands": 0,
+                      "early_created": 0, "early_done": 0,
                       "zone_wait": 0.0, "zone_entries": 0}
         self.paused = False                               # fleet-wide pause (emergency stop)
         self.heat: dict = {}                              # cell -> seconds robots spent waiting there (congestion map)
@@ -249,7 +252,7 @@ class Simulation:
         """Every tick one robot reports state through its vendor adapter (round robin)."""
         r = self._order[self._poll_i % len(self._order)]
         self._poll_i += 1
-        self.adapters[r.rtype].poll(self.sim_time, r)
+        self.adapter_for(r).poll(self.sim_time, r)
 
     # ------------------------------------------------------------ orders
     def add_order(self, kind: str, row=None, bay=None, at: float | None = None, manual=False,
@@ -264,6 +267,8 @@ class Simulation:
         self.tasks[t.id] = t
         bisect.insort(self.queue, t.id)
         self.stats["created"] += 1
+        if t.created <= self.shift_len - self.sla_s:
+            self.stats["early_created"] += 1
         self._notify("created", t)
         return t
 
@@ -338,8 +343,58 @@ class Simulation:
         """The ONLY way the manager moves a robot: command goes through the vendor adapter,
         the robot receives the decoded vendor message."""
         self.stats["commands"] += 1
-        got_path, got_target = self.adapters[r.rtype].send_order(self.sim_time, r, path, target, label, r.task_id)
+        got_path, got_target = self.adapter_for(r).send_order(self.sim_time, r, path, target, label, r.task_id)
         r.set_path(got_path, got_target, state)
+
+    def adapter_for(self, r: Robot):
+        return self.robot_adapters.get(r.id) or self.adapters[r.rtype]
+
+    def _ros_hold(self, r: Robot) -> bool:
+        """A robot driven through ROS 2 waits at the end of its leg until Nav2 reports the real robot arrived."""
+        a = self.adapter_for(r)
+        if not isinstance(a, Ros2Nav2Adapter):
+            return False
+        res = a.hold(r)
+        if res == "wait":
+            r.ros_wait = getattr(r, "ros_wait", 0.0) + SUBSTEP
+            return True
+        if res is not None:
+            self.events.add(self.sim_time, "warn", r.id, f"Nav2 {res} the leg to {r.action or 'target'} - the twin continues")
+        r.ros_wait = 0.0
+        return False
+
+    def ros_attach(self, rid: str, link) -> bool:
+        """Drive one robot through ROS 2 / Nav2 from now on (its type keeps its own vendor adapter)."""
+        r = self.robots.get(rid)
+        if r is None or r.flying:
+            return False
+        if rid not in self.robot_adapters:
+            a = Ros2Nav2Adapter(r.rtype, self.cfg["robot_types"][r.rtype], self.bus, self.grid.height, link)
+            a.vendor = "ROS 2 robot (Nav2)"
+            self.robot_adapters[rid] = a
+            r.ros_orig = (r.vendor, r.interface)
+            r.vendor, r.interface = a.vendor, a.protocol
+            self.events.add(self.sim_time, "ok", rid, "now driven through ROS 2 / Nav2 (tuscore_bridge connected)")
+            if r.path and r.target is not None:          # hand the current leg to Nav2 straight away
+                self._send_path(r, list(r.path), r.target, r.action or "goto", r.state)
+        return True
+
+    def _robot_dict(self, r: Robot) -> dict:
+        d = r.to_dict()
+        a = self.robot_adapters.get(r.id) or self.adapters[r.rtype]
+        if isinstance(a, Ros2Nav2Adapter):
+            d["ros"] = a.link.view(r.id, self.grid.height) or {"connected": False}
+            d["ros"]["holding"] = bool(not r.path and r.state == "moving" and getattr(r, "ros_wait", 0) > 0)
+        return d
+
+    def ros_detach(self, rid: str) -> bool:
+        a = self.robot_adapters.pop(rid, None)
+        r = self.robots.get(rid)
+        if a is None or r is None:
+            return False
+        r.vendor, r.interface = getattr(r, "ros_orig", (r.vendor, r.interface))
+        self.events.add(self.sim_time, "info", rid, "back on its own vendor adapter (ROS 2 link removed)")
+        return True
 
     # ------------------------------------------------------------ robot state machine
     def _tick_robot(self, r: Robot, dt: float):
@@ -348,7 +403,7 @@ class Simulation:
             if s == "moving":
                 r.busy_time += dt
             self._move(r, dt)
-            if not r.path:
+            if not r.path and not self._ros_hold(r):
                 self._arrived(r)
         elif s == "working":
             r.busy_time += dt
@@ -499,6 +554,8 @@ class Simulation:
         self._done_times.append(self.sim_time)
         if t.finished <= self.shift_len:
             s["completed_in_shift"] += 1
+            if t.created <= self.shift_len - self.sla_s:
+                s["early_done"] += 1        # ordered early enough to be finished in the shift, and it was
         if t.finished - t.created <= self.sla_s:
             s["on_time"] += 1
         s["cycle_sum"] += t.finished - t.created
@@ -729,6 +786,9 @@ class Simulation:
             self.events.add(self.sim_time, "warn", "reassign", f"Order #{t.id} ({t.title}) returned to the queue for reassignment")
         else:
             self.stats["preempted"] += 1
+            # back off: a preempted order waits before it can be dispatched again, otherwise the same robot can
+            # take it straight back into the same narrow aisle and the two robots loop (livelock)
+            t.not_before = max(t.not_before, self.sim_time + PREEMPT_BACKOFF_S * min(t.reassigned, 4))
 
     # ------------------------------------------------------------ charging (staggered)
     def _charge_decision(self, r: Robot):
@@ -873,6 +933,7 @@ class Simulation:
             "traffic_delay_min": round(s["traffic_delay"] / 60.0, 1),
             "zone_wait_min": round(s["zone_wait"] / 60.0, 1),
             "completed_in_shift": s["completed_in_shift"], "operator_interventions": s["operator"],
+            "served_pct": round(100.0 * s["early_done"] / s["early_created"], 1) if s["early_created"] else 100.0,
             "on_time_pct": round(100.0 * s["on_time"] / s["completed"], 1) if s["completed"] else 100.0, "sla_s": self.sla_s,
             "dispatched": s["started"], "commands": s["commands"], "messages": self.bus.seq,
             "util_by_type": self._util_by_type(),
@@ -912,7 +973,7 @@ class Simulation:
             "auto_orders": self.auto_orders, "allocator": self.allocator.name, "seed": self.seed,
             "mode": self.mode, "site": self.cfg.get("name"), "paused": self.paused,
             "closed_rows": sorted(self.closed_rows), "alerts": self.alerts(),
-            "robots": [r.to_dict() for r in self.robots.values()],
+            "robots": [self._robot_dict(r) for r in self.robots.values()],
             "tasks": live[:80], "recent": [t.to_dict(now) for t in list(self.recent)[:15]],
             "kpis": self.kpis(), "vendors": self.vendors(),
             "events": self.events.recent(40), "messages": self.bus.recent(40),

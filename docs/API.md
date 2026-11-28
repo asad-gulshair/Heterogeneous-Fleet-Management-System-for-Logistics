@@ -159,3 +159,70 @@ delete cancel an open run. `GET /api/missions/targets` lists the waypoints, zone
 
 Data is kept in `data/tuscore.db` (SQLite). Replay frames are kept for the last 30 shifts; KPIs, events,
 orders and alarms are kept for all shifts.
+
+## 6. Fleet sizing (robot count, cost and payback)
+
+```http
+POST /api/sizing
+{"target_on_time": 95, "load_factor": 1.15, "shift_hours": 4, "runs": 3,
+ "econ": {"currency": "€", "labour_per_hour": 25, "unit_cost": {"tote_amr": 35000}}}
+-> 202 {"job": "5a8ce3e0"}
+```
+
+**Calls**
+* `GET /api/sizing/{job}`: progress, with `step`, `candidates` and `done`. When it has finished, `result` holds the answer.
+* `GET /api/sizing/latest`: the last result. It is kept across restarts.
+* `POST /api/sizing/economics {"econ": {...}}`: works out the cost, saving and payback of the latest result again with
+  other figures. No new simulation.
+* `GET /api/sizing/defaults`: the default figures and the robot prices of the current site.
+* `POST /api/sim/fleet {"robot_counts": {"tote_amr": 6, "scissor_lift": 2}}`: restarts the live shift with these
+  counts. A later restart keeps them.
+
+**What a result contains**
+* `candidates[]`: every fleet that was simulated. Each has `counts`, `summary` (on_time, served, avg_wait,
+  util_by_type, …), `ok` and `tags`. Tags are `current`, `recommended`, `headroom`, `+1 <type>` or `-1 <type>`.
+* `recommended`: the id of the recommended fleet.
+* `economics.rows[]`: for each fleet, `capex`, `opex_year`, `saving_year`, `payback_months` and `net_total`.
+* `notes[]`: the findings in plain language.
+
+The figures and the method are in `docs/ASSUMPTIONS.md`.
+
+## 7. Lane map
+
+`GET /api/lanemap` returns `{"nodes": [...], "edges": [...]}`:
+* **Nodes:** `id`, `x`, `y`, `kind`. The kind is `aisle_end`, `station`, `dock`, `pallets`, `charging` or `waypoint`.
+* **Edges:** `from`, `to`, `length_m`, `nodes` (the corner cells), `one_way` and `slow`.
+
+`GET /api/lanemap?format=lif` returns the same map in the VDA LIF shape. That includes `layouts[0].nodes[].nodePosition`
+and `edges[].vehicleTypeEdgeProperties[]` (`maxSpeed`, `oneWay`). Positions are in metres: origin at the bottom-left of
+the floor, x to the right, y up.
+
+## 8. ROS 2 / Nav2 bridge
+
+These routes take the WMS API key (`X-API-Key`), so the bridge never needs a user login.
+
+| Call | Purpose |
+|---|---|
+| `POST /api/ros2/bridge` | The bridge reports the real pose and the Nav2 goal status, and gets back the next goal. Its first call links the robot. |
+| `GET /api/ros2/world.sdf` | Gazebo world of the running layout |
+| `GET /api/ros2/map.pgm`, `GET /api/ros2/map.yaml` | Nav2 occupancy map (5 cm per pixel) |
+| `GET /api/ros2/spawn/{robot}` | Pose of the twin robot in the map frame |
+| `GET /api/ros2/status` | Linked robots and the latest goal results (operator) |
+| `POST /api/ros2/detach/{robot}` | Hand the robot back to its own vendor adapter (admin) |
+
+Protocol details and how to run it: `docs/ROS2.md`.
+
+## 9. Layout assistant
+
+```http
+POST /api/designs/assistant
+{"width_m": 80, "height_m": 50, "robots": {"tote_amr": 6}, "orders": {"box_pick": 170}}
+```
+
+Returns three `options`. Each one holds:
+* `key`, `name` and `why`;
+* `layout`: a complete layout, ready for `POST /api/designs`;
+* `ok` and `errors`;
+* `positions` and `racks`;
+* `kpis`: from a one-hour simulation. They are `orders_per_hour`, `avg_cycle`, `on_time`, `traffic_min`,
+  `collisions` and `permanent`.

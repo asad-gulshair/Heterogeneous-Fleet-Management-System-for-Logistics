@@ -35,6 +35,7 @@
     <button data-p="analytics" title="Analytics"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Analytics</button>
     <button data-p="compare" title="Scenario comparison"><svg viewBox="0 0 24 24"><path d="M7 4v16M17 4v16M3 8h8M13 14h8"/><circle cx="7" cy="8" r="2"/><circle cx="17" cy="14" r="2"/></svg>Compare</button>
     <button data-p="whatif" title="What-if and ROI"><svg viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4"/><circle cx="12" cy="12" r="4"/></svg>What-if</button>
+    <button data-p="sizing" title="Fleet sizing: robot count, cost and payback"><svg viewBox="0 0 24 24"><path d="M3 20h18"/><rect x="5" y="11" width="3" height="9"/><rect x="10.5" y="7" width="3" height="13"/><rect x="16" y="3" width="3" height="17"/></svg>Sizing</button>
     <button data-p="integration" title="API and integration"><svg viewBox="0 0 24 24"><path d="M8 7 3 12l5 5M16 7l5 5-5 5M14 4l-4 16"/></svg>API</button>
   </nav>
 
@@ -50,6 +51,7 @@
         <button class="btn sm" id="dzRedo" title="Redo (Ctrl+Y)">Redo</button>
         <span class="dz-sep"></span>
         <button class="btn sm" id="dzFit" title="Fit the floor to the screen (F)">Fit</button>
+        <button class="btn sm" id="dzAssist" title="Layout assistant: three layout options for a floor size, each simulated">Layout assistant</button>
         <button class="btn sm" id="dzSuggest" title="Traffic assistant: one-way lanes for 1 m aisles (neighbours in opposite directions) and one-robot zones for doors">Suggest traffic</button>
         <span class="spacer"></span>
         <select id="dzVersions" title="Version history"></select>
@@ -90,6 +92,18 @@
           <div class="card"><div class="hd"><h2>This layout</h2></div><div class="bd" id="dzStats"></div></div>
         </aside>
       </div>
+      <dialog class="dz-dlg xwide" id="dzAssistDlg">
+        <h3>Layout assistant</h3>
+        <p class="hint">Three layouts for your floor. Each one is checked and simulated for one hour with the robots and
+        orders of the current layout. Open one, then trace it over your floor plan and adjust it.</p>
+        <div class="row" style="gap:10px;align-items:flex-end">
+          <div class="field"><label>Floor width (m)</label><input id="asW" type="number" min="30" max="150" value="60"></div>
+          <div class="field"><label>Floor depth (m)</label><input id="asH" type="number" min="24" max="100" value="40"></div>
+          <button class="btn primary" id="asGo">Suggest layouts</button><span class="hint" id="asStatus"></span>
+          <span class="spacer"></span><button class="btn" id="asClose">Close</button>
+        </div>
+        <div class="as-grid" id="asOut"></div>
+      </dialog>
       <dialog class="dz-dlg" id="dzRobotDlg">
         <form method="dialog" id="dzRobotForm">
           <h3 id="dzRobotTitle">New robot type</h3>
@@ -131,6 +145,7 @@
             <div class="seg" id="viewSeg"><button data-v="3d" class="on">3D</button><button data-v="2d">2D plan</button></div>
             <span class="spacer"></span>
             <div class="tools">
+              <button class="btn sm" id="laneBtn" title="Lane map: nodes and lanes generated from the layout (2D plan)">Lanes</button>
               <button class="btn sm" id="heatBtn" title="Show where robots lose time waiting for each other">Heatmap</button>
               <select id="aisleSel" title="Close or re-open an aisle for maintenance"></select>
               <button class="btn sm danger" id="pauseBtn" title="Stop every robot where it is (orders keep queuing)">Pause fleet</button>
@@ -246,6 +261,37 @@
       <div class="card" style="margin-top:14px"><div class="hd"><h2>Impact</h2><span class="hint" id="wiMeta"></span></div><div class="bd" style="overflow:auto"><table class="data" id="wiTable"></table></div></div>
     </section>
 
+    <!-- ================= FLEET SIZING ================= -->
+    <section class="page" id="p-sizing">
+      <div class="two">
+        <div class="card"><div class="hd"><h2>Fleet sizing</h2><span class="hint">How many robots of each type this site needs</span></div><div class="bd">
+          <p class="note">TusCore simulates full shifts on the current layout. It starts from today's fleet, adds a robot to the busiest
+          type until the target is met, then removes robots while the target still holds. The result is the cheapest fleet
+          that carries the chosen volume. Every fleet sees the same orders and faults.</p>
+          <div class="formgrid" style="margin-top:12px">
+            <div class="field"><label>Orders on time (target)</label><select id="szTarget"><option value="90">90 %</option><option value="95" selected>95 %</option><option value="98">98 %</option><option value="99">99 %</option></select></div>
+            <div class="field"><label>Size for</label><select id="szLoad"><option value="1">Normal day</option><option value="1.15" selected>Busy day (+15%)</option><option value="1.3">Peak season (+30%)</option><option value="1.5">Growth (+50%)</option></select></div>
+            <div class="field"><label>Shift length (h)</label><input id="szHours" type="number" min="1" max="12" value="4"></div>
+            <div class="field"><label>Shifts per fleet</label><input id="szRuns" type="number" min="1" max="8" value="3"></div>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;margin-top:14px"><button class="btn primary" id="szRun" data-admin>Find robot count</button><span class="hint" id="szStatus"></span></div>
+          <div class="progress" style="margin-top:10px"><i id="szBar" style="width:0"></i></div>
+        </div></div>
+        <div class="card"><div class="hd"><h2>Cost and payback figures</h2><span class="hint">change any figure - results update without a new simulation</span></div><div class="bd" id="szEcon"></div></div>
+      </div>
+      <div class="card" id="szEmpty" style="margin-top:14px"><div class="bd note">No result yet for this site. Click <b>Find robot count</b>. It takes about a minute.</div></div>
+      <div id="szResult" style="display:none">
+        <div class="headlines" id="szHead" style="margin-top:14px"></div>
+        <div class="two" style="margin-top:14px">
+          <div class="card"><div class="hd"><h2>What it means</h2><button class="btn primary sm" id="szApply" data-admin>Run live shift with this fleet</button></div><div class="bd note"><ul id="szNotes" class="sznotes"></ul><p class="hint" id="szMeta" style="margin-top:8px"></p></div></div>
+          <div class="card"><div class="hd"><h2>Every fleet simulated</h2><span class="hint">investment vs orders on time</span></div><div class="bd"><div class="chartbox" style="height:250px"><canvas id="chSizing"></canvas></div></div></div>
+        </div>
+        <div class="card" style="margin-top:14px"><div class="hd"><h2>Fleets compared</h2><span class="hint">cheapest first · change vs current fleet in small print</span></div><div class="bd" style="overflow:auto"><table class="data" id="szTable"></table></div></div>
+        <p class="note" style="margin-top:10px">Served = orders placed at least one SLA before the shift end that were finished within the shift (must be ≥ 98 %). A fleet also fails with any collision or permanent deadlock.
+        Saving = the work the robots did × the minutes a person needs for it × labour cost. Running costs = maintenance + software + energy. These are planning estimates from the simulated twin, not a quote.</p>
+      </div>
+    </section>
+
     <!-- ================= INTEGRATION ================= -->
     <section class="page" id="p-missions">
       <div class="ms">
@@ -318,7 +364,7 @@
     </section>
   </main>
 
-  <footer><span>TusCore Fleet Console · v2.0 (in development) · simulated digital twin</span><span class="pw"><img src="assets/tusmec-mark.svg" alt="">Powered by <b>Tusmec</b></span></footer>
+  <footer><span>TusCore Fleet Console · v2.0 · simulated digital twin</span><span class="pw"><img src="assets/tusmec-mark.svg" alt="">Powered by <b>Tusmec</b></span></footer>
 </div>
 <div class="toast" id="toast"></div>
 <div class="alarmdrawer" id="alarmDrawer" hidden><div class="hd"><h2>Alarms</h2><span class="hint" id="alarmSum"></span><span class="spacer"></span><button class="btn sm" id="alarmAckAll">Acknowledge all</button><button class="btn sm" id="alarmClose">Close</button></div><div class="bd" id="alarmList"></div>

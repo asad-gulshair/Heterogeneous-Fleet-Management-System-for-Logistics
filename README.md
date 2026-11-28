@@ -10,9 +10,17 @@ from four vendors speaking four different protocols - as one system, and shows i
 | Pallet stacker AGV | 2 | Vendor C | custom TCP/JSON (CRC-framed) | pallets from pallet area to loading dock |
 | Inventory drone | 1 | Vendor D | MAVLink-style | flies over racks, counts stock, flags mismatches |
 
+Draw or import a warehouse, run a shift on it, and get a recommendation for how many robots of each type the site
+needs, with its cost and payback. No code or config files to edit.
+
 ## Quick start
 
-**Windows (no Docker):** double-click `run.bat`, then open http://localhost:8000
+**Windows (installer):** double-click `install.bat`. It installs once and puts a **TusCore Fleet Console** icon on the
+desktop and in the Start menu, and that icon starts the server and opens the browser. `uninstall.bat` removes the
+shortcuts again. To build the downloadable package, run `python scripts/make_release.py`; it writes
+`dist/TusCore-2.0-windows.zip`.
+
+**Windows (no install):** double-click `run.bat`, then open http://localhost:8000
 
 **Docker (one command, includes a real Mosquitto MQTT broker):**
 ```bash
@@ -35,6 +43,16 @@ uvicorn app.main:app --reload --reload-dir app --reload-dir ../config
 ```
 
 ## What the console shows
+- **Sizing** - *how many robots do I need?* TusCore simulates candidate fleets on your layout (same orders and faults for
+  each), recommends the cheapest fleet that meets your service target at your peak volume, and shows investment,
+  running costs, payback and the 5-year result. Every price and labour figure can be changed; method and assumptions:
+  `docs/ASSUMPTIONS.md`. One click runs the live shift with the recommended fleet.
+- **Layout assistant** (in Layout) - three layout options for a floor size (storage first, cross-aisle, short-travel
+  U-flow), each checked and simulated; open one in the designer.
+- **Lane map** (Lanes button on the twin) - nodes and lanes generated from the layout, one-way where the traffic rules
+  say so; exported as VDA LIF at `GET /api/lanemap?format=lif`.
+- **ROS 2 / Nav2 adapter** - one TusCore robot driven by a TurtleBot3 in Gazebo through Nav2
+  (`docker compose --profile ros2 up --build`, guide: `docs/ROS2.md`); the real robot shows next to its twin.
 - **Layout** - upload a floor plan (PDF / image), set its scale with two clicks, trace racks, walls, no-go zones,
   packing, docks, pallet areas and charging on top, add robots (built-in or your own robot types from any vendor),
   add traffic rules (one-way lanes, one-robot zones for intersections and doors, slow zones, waypoints) or let the
@@ -95,14 +113,23 @@ backend/app/
   planner.py       A* with lane discipline
   traffic.py       cell reservation + deadlock (wait-for cycle) detection
   orders.py tasks.py   order generator (Poisson) and multi-robot task model
-  adapters/        one adapter per vendor protocol (VDA 5050, REST, TCP/JSON, MAVLink-style)
+  adapters/        one adapter per vendor protocol (VDA 5050, REST, TCP/JSON, MAVLink-style, ROS 2 / Nav2)
+  sizing.py        fleet sizing: robot count search + cost and payback
+  assistant.py     layout assistant (three simulated layout options)
+  lanemap.py       waypoint / lane map from the layout, VDA LIF export
+  ros2_world.py    Gazebo world + Nav2 map generated from the layout
+  layout.py designs.py   layout designer back end (compiler, checks, versions)
+  missions.py wms.py alarms.py auth.py store.py recorder.py   Step 2: missions, WMS API, alarms, login, database, replay
   experiments.py   scenario comparison and what-if runs (parallel, all CPU cores)
   mqtt_bridge.py   publishes VDA 5050 traffic to a real MQTT broker when MQTT_HOST is set
   main.py          FastAPI REST + WebSocket, serves the console
 backend/tests/     python -m pytest -q
 backend/scripts/run_shift.py   headless 8 h shift in ~6 s
 frontend/          TusCore Fleet Console (Three.js 3D twin, Chart.js analytics - bundled, works offline)
-docs/              TusCore_Technical_Report.pdf, STEPS.md (build log), REQUIREMENTS.md (brief vs implementation), REAL_WORLD.md (live-site architecture)
+ros2/              tuscore_bridge (rclpy), fake_nav2 for quick checks, Dockerfile + start.sh (Gazebo + Nav2 + TurtleBot3)
+scripts/           install.ps1 (Windows installer), make_release.py (Windows package)
+docs/              USER_GUIDE.md, API.md, ASSUMPTIONS.md (choices + assumptions), ROS2.md, TASK2_REPORT.pdf,
+                   TusCore_Technical_Report.pdf (Task 1), STEPS.md (build log), REAL_WORLD.md (live-site architecture)
 ```
 
 ## Tests

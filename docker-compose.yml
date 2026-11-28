@@ -21,3 +21,22 @@ services:
     depends_on:
       - mosquitto
     restart: unless-stopped
+
+  # ROS 2 Humble + Gazebo + Nav2 + TurtleBot3 driven by TusCore (optional, about 4 GB):
+  #   docker compose --profile ros2 up --build
+  # It builds a Gazebo world and a Nav2 map from the layout running in TusCore and spawns a TurtleBot3
+  # where the twin robot ROBOT stands. TusCore then sends that robot's paths to Nav2.
+  ros2:
+    profiles: ["ros2"]
+    build: ./ros2
+    environment:
+      TUSCORE_URL: http://tuscore:8000
+      TUSCORE_KEY: ${TUSCORE_KEY:-}          # WMS API key from the API page (admin)
+      ROBOT: ${ROBOT:-tote_amr_1}
+      HEADLESS: ${HEADLESS:-True}            # False + X11/WSLg = Gazebo window
+      FAKE: ${FAKE:-0}                       # 1 = quick check without Gazebo
+      DISPLAY: ${DISPLAY:-}
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix
+    depends_on:
+      - tuscore

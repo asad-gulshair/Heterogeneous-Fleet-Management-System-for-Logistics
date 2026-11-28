@@ -1,6 +1,7 @@
 // Analytics, Scenario comparison, What-if / ROI and Integration pages.
 import { showMissions, showReplay, showWms, leaveReplay, enterReplay } from './step2.js';
 import { showDesigner } from './designer.js';
+import { showSizing } from './sizing.js';
 import { $, api, S, fmtT, KC, glyph } from './app.js';
 
 const C = { text: '#93a8cc', grid: 'rgba(120,160,255,.10)' };
@@ -48,6 +49,7 @@ export function showPage(p) {
   if (p === 'replay') { enterReplay(); showReplay(); }
   if (p === 'integration') showWms();
   if (p === 'layout') showDesigner();
+  if (p === 'sizing') showSizing();
   if (p === 'analytics') { refreshAnalytics(); timer = setInterval(refreshAnalytics, 4000); }
   if (p === 'compare' && !inited.compare) { inited.compare = true; loadLatest('comparison', renderCompare); }
   if (p === 'whatif' && !inited.whatif) { inited.whatif = true; buildWhatIf(); loadLatest('whatif', renderWhatIf); }

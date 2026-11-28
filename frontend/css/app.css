@@ -405,3 +405,21 @@ select.sm{padding:4px 7px;font-size:11.5px}
 
 .site select{max-width:230px;text-overflow:ellipsis}
 @media (max-width:1700px){header .lbl.hide-md{display:none}}
+
+/* fleet sizing */
+.headline .sub .fl{display:inline-block;margin-right:10px}.headline .sub .fl b{color:var(--text)}
+table.data tr.rec td{background:rgba(61,220,151,.07)}
+table.data td.okc{color:var(--ok)}table.data td.badc{color:var(--bad)}
+table.data small.up{color:var(--warn)}table.data small.dn{color:var(--cyan2)}
+.sznotes{margin:0;padding-left:18px}.sznotes li{margin:4px 0}
+
+/* layout assistant */
+.dz-dlg.xwide{width:min(1100px,95vw)}
+.as-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:14px}
+.as-card{border:1px solid var(--line);border-radius:12px;padding:12px;background:#0a1a3e;display:flex;flex-direction:column;gap:8px}
+.as-card h4{font-size:14px;display:flex;gap:8px;align-items:center}.as-card h4 .chip{margin-left:auto}
+.as-card svg{width:100%;height:auto;background:#06122d;border-radius:8px}
+.as-card .kv span{font-variant-numeric:tabular-nums}
+@media (max-width:900px){.as-grid{grid-template-columns:1fr}}
+.dz-dlg .row{display:flex;flex-wrap:wrap}
+.btn.dim{opacity:.55}
